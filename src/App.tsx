@@ -32,12 +32,16 @@ import {
   clearCachedAccessToken,
   ensureDriveAccessToken,
   formatGoogleAuthError,
+  getSavedGoogleAccounts,
   googleSignIn,
   hasGrantedDriveBefore,
   initAuth,
   logout,
+  removeSavedGoogleAccount,
+  saveGoogleAccount,
   trySilentDriveToken,
   type AuthNotice,
+  type SavedGoogleAccount,
 } from './services/googleAuth';
 import {
   DEFAULT_DRIVE_ROOT_FOLDER,
@@ -166,6 +170,9 @@ export default function App() {
   const [driveReconnecting, setDriveReconnecting] = useState(false);
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [authNotice, setAuthNotice] = useState<AuthNotice | null>(null);
+  const [savedAccounts, setSavedAccounts] = useState<SavedGoogleAccount[]>(() =>
+    getSavedGoogleAccounts()
+  );
   const skipNextAutoRefreshRef = useRef(false);
 
   // Workspace state
@@ -279,6 +286,7 @@ export default function App() {
     const unsubscribe = initAuth(
       (signedInUser) => {
         setUser(signedInUser);
+        setSavedAccounts(saveGoogleAccount(signedInUser));
         setNeedsAuth(false);
         setDriveConnected(true);
         setDriveReconnecting(false);
@@ -286,10 +294,11 @@ export default function App() {
       },
       (rememberedUser) => {
         setUser(rememberedUser);
+        setSavedAccounts(saveGoogleAccount(rememberedUser));
         setNeedsAuth(false);
         setIsCheckingAuth(false);
 
-        if (hasGrantedDriveBefore()) {
+        if (hasGrantedDriveBefore(rememberedUser.email)) {
           setDriveReconnecting(true);
           void trySilentDriveToken(rememberedUser.email)
             .then((token) => {
@@ -358,28 +367,51 @@ export default function App() {
     }
   }, [needsAuth, user, driveConnected, refreshDriveHistory]);
 
-  const handleLogin = async (options?: { forceConsent?: boolean }) => {
+  const handleLogin = async (options?: {
+    forceConsent?: boolean;
+    forceAccountPicker?: boolean;
+    loginHint?: string;
+  }) => {
+    const targetEmail = options?.loginHint;
+    const forceAccountPicker =
+      options?.forceAccountPicker ?? (!targetEmail && !user?.email);
     const useForceConsent =
-      options?.forceConsent ?? !hasGrantedDriveBefore();
+      options?.forceConsent ??
+      (targetEmail ? !hasGrantedDriveBefore(targetEmail) : true);
     setIsSigningIn(true);
     setDriveReconnecting(true);
     setAuthNotice(null);
     try {
       const result = await googleSignIn({
         forceConsent: useForceConsent,
-        loginHint: user?.email ?? undefined,
+        forceAccountPicker,
+        loginHint: forceAccountPicker ? undefined : (targetEmail ?? user?.email ?? undefined),
       });
       if (!result) return;
+
+      const switchedAccount =
+        user?.email &&
+        result.user.email &&
+        user.email.toLowerCase() !== result.user.email.toLowerCase();
 
       // Immediately verify the token can reach Google Drive API
       const initialAlbums = await listExportedAlbums(result.accessToken);
       skipNextAutoRefreshRef.current = true;
       setDriveHistory(initialAlbums);
+      if (switchedAccount) {
+        setLatestDriveAlbum(null);
+      }
       setHistoryError(null);
       setUser(result.user);
+      setSavedAccounts(getSavedGoogleAccounts());
       setDriveConnected(true);
       setNeedsAuth(false);
-      notify('Đã kết nối Google Drive thành công!', 'success');
+      notify(
+        switchedAccount
+          ? `Đã chuyển sang tài khoản ${result.user.email}!`
+          : `Đã kết nối Google Drive (${result.user.email || 'Google'}) thành công!`,
+        'success'
+      );
     } catch (err) {
       console.error('Google Drive connection failed:', err);
       clearCachedAccessToken();
@@ -412,6 +444,19 @@ export default function App() {
       setIsSigningIn(false);
       setDriveReconnecting(false);
     }
+  };
+
+  const handleSwitchAccount = (targetEmail?: string) => {
+    void handleLogin({
+      forceAccountPicker: !targetEmail,
+      loginHint: targetEmail,
+      forceConsent: targetEmail ? !hasGrantedDriveBefore(targetEmail) : true,
+    });
+  };
+
+  const handleRemoveSavedAccount = (email: string) => {
+    setSavedAccounts(removeSavedGoogleAccount(email));
+    notify(`Đã xoá ${email} khỏi danh sách tài khoản nhanh.`, 'info');
   };
 
   const handleSignOut = async () => {
@@ -1021,7 +1066,10 @@ export default function App() {
   if (needsAuth || !user) {
     return (
       <GoogleSignInScreen
-        onSignIn={handleLogin}
+        onSignIn={() => void handleLogin({ forceAccountPicker: true, forceConsent: true })}
+        onSelectAccount={(email) => handleSwitchAccount(email)}
+        onRemoveAccount={handleRemoveSavedAccount}
+        savedAccounts={savedAccounts}
         isSigningIn={isSigningIn}
         notice={authNotice}
       />
@@ -1242,7 +1290,16 @@ export default function App() {
             onDeleteAlbum={handleDeleteDriveAlbum}
             onDeleteAllAlbums={handleDeleteAllDriveAlbums}
             onOrganizeLegacyAlbums={handleOrganizeLegacyAlbums}
-            onReconnectDrive={() => void handleLogin({ forceConsent: false })}
+            onReconnectDrive={() =>
+              void handleLogin({
+                forceConsent: false,
+                forceAccountPicker: false,
+                loginHint: user.email ?? undefined,
+              })
+            }
+            savedAccounts={savedAccounts}
+            onSwitchAccount={handleSwitchAccount}
+            onRemoveSavedAccount={handleRemoveSavedAccount}
             onSignOut={handleSignOut}
             onNotify={notify}
           />

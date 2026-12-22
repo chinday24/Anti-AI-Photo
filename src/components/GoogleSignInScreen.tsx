@@ -1,14 +1,20 @@
-import { ExternalLink, HardDrive, ShieldCheck, Stamp } from 'lucide-react';
-import type { AuthNotice } from '../services/googleAuth';
+import { ExternalLink, HardDrive, ShieldCheck, Stamp, X } from 'lucide-react';
+import type { AuthNotice, SavedGoogleAccount } from '../services/googleAuth';
 
 interface GoogleSignInScreenProps {
   onSignIn: () => void;
+  onSelectAccount?: (email: string) => void;
+  onRemoveAccount?: (email: string) => void;
+  savedAccounts?: SavedGoogleAccount[];
   isSigningIn: boolean;
   notice: AuthNotice | null;
 }
 
 export function GoogleSignInScreen({
   onSignIn,
+  onSelectAccount,
+  onRemoveAccount,
+  savedAccounts = [],
   isSigningIn,
   notice,
 }: GoogleSignInScreenProps) {
@@ -91,6 +97,61 @@ export function GoogleSignInScreen({
             </div>
           )}
 
+          {savedAccounts.length > 0 && (
+            <div className="space-y-2 pt-1">
+              <div className="text-[11px] font-medium text-[#A1A1AA]">
+                Tài khoản Google đã lưu (chọn nhanh)
+              </div>
+              <div className="space-y-1.5 max-h-[180px] overflow-y-auto studio-scroll pr-0.5">
+                {savedAccounts.map((acc) => (
+                  <div
+                    key={acc.email}
+                    className="flex items-center gap-2.5 p-2 rounded-lg bg-[#1A1A1F] border border-white/[0.08] hover:border-[#E5A93B]/45 transition-colors"
+                  >
+                    <button
+                      type="button"
+                      disabled={isSigningIn}
+                      onClick={() => onSelectAccount?.(acc.email)}
+                      className="flex-1 flex items-center gap-2.5 min-w-0 text-left cursor-pointer disabled:opacity-60"
+                    >
+                      {acc.photoURL ? (
+                        <img
+                          src={acc.photoURL}
+                          alt={acc.displayName}
+                          referrerPolicy="no-referrer"
+                          className="w-8 h-8 rounded-full object-cover border border-white/15 shrink-0"
+                        />
+                      ) : (
+                        <div className="w-8 h-8 rounded-full bg-[#E5A93B]/20 text-[#E5A93B] flex items-center justify-center font-semibold text-xs shrink-0">
+                          {(acc.displayName || acc.email)[0].toUpperCase()}
+                        </div>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs font-medium text-[#F4F3EF] truncate">
+                          {acc.displayName}
+                        </div>
+                        <div className="text-[11px] text-[#A1A1AA] truncate">
+                          {acc.email}
+                        </div>
+                      </div>
+                    </button>
+                    {onRemoveAccount && (
+                      <button
+                        type="button"
+                        disabled={isSigningIn}
+                        onClick={() => onRemoveAccount(acc.email)}
+                        title="Xoá khỏi danh sách nhanh"
+                        className="p-1.5 rounded-md text-[#71717A] hover:text-red-300 hover:bg-red-500/10 transition-colors cursor-pointer shrink-0"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Official-style Sign in with Google button */}
           <button
             type="button"
@@ -128,13 +189,15 @@ export function GoogleSignInScreen({
                 ? 'Đang kết nối Google Drive...'
                 : notice
                   ? 'Đăng nhập & cấp lại quyền Drive'
-                  : 'Đăng nhập bằng Google'}
+                  : savedAccounts.length > 0
+                    ? 'Đăng nhập bằng tài khoản Google khác'
+                    : 'Đăng nhập bằng Google'}
             </span>
           </button>
 
           <div className="text-[11px] text-center text-[#71717A] leading-relaxed space-y-1.5">
             <p>
-              Chỉ cần đăng nhập Google một lần trên trình duyệt này — ứng dụng sẽ ghi nhớ tài khoản và tự động khôi phục kết nối Drive cho các lần mở sau.
+              Hỗ trợ lưu &amp; chuyển nhanh nhiều tài khoản Google khác nhau. Chỉ cần cấp quyền Drive một lần cho mỗi tài khoản.
             </p>
             {isInIframe && !notice?.showOpenInNewTab && currentUrl && (
               <p>

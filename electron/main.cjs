@@ -1,5 +1,6 @@
-const { app, BrowserWindow, shell, Menu, ipcMain, powerSaveBlocker, screen } = require('electron');
+const { app, BrowserWindow, shell, Menu, ipcMain, powerSaveBlocker, screen, session } = require('electron');
 const fs = require('fs');
+const http = require('http');
 const path = require('path');
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
@@ -10,6 +11,81 @@ if (!gotSingleInstanceLock) {
 
 let mainWindow = null;
 let powerBlockerId = null;
+let localServer = null;
+let localServerUrl = null;
+
+const PREFERRED_LOCAL_PORT = 47831;
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.ttf': 'font/ttf',
+};
+
+function startStaticServer(distDir) {
+  return new Promise((resolve, reject) => {
+    const server = http.createServer((req, res) => {
+      try {
+        const reqUrl = new URL(req.url || '/', 'http://localhost');
+        let relPath = decodeURIComponent(reqUrl.pathname);
+        if (relPath === '/' || relPath === '') {
+          relPath = '/index.html';
+        }
+        const safePath = path.normalize(path.join(distDir, relPath));
+        if (!safePath.startsWith(distDir)) {
+          res.writeHead(403);
+          res.end('Forbidden');
+          return;
+        }
+        let targetPath = safePath;
+        if (!fs.existsSync(targetPath) || fs.statSync(targetPath).isDirectory()) {
+          targetPath = path.join(distDir, 'index.html');
+        }
+        const ext = path.extname(targetPath).toLowerCase();
+        const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+        const data = fs.readFileSync(targetPath);
+        res.writeHead(200, {
+          'Content-Type': contentType,
+          'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=3600',
+        });
+        res.end(data);
+      } catch {
+        res.writeHead(404);
+        res.end('Not found');
+      }
+    });
+
+    const listenOnPort = (port) => {
+      server.once('error', (err) => {
+        if (port !== 0 && (err.code === 'EADDRINUSE' || err.code === 'EACCES')) {
+          listenOnPort(0);
+        } else {
+          reject(err);
+        }
+      });
+      server.listen(port, 'localhost', () => {
+        const addr = server.address();
+        const resolvedPort = typeof addr === 'object' && addr ? addr.port : port;
+        localServer = server;
+        localServerUrl = `http://localhost:${resolvedPort}`;
+        resolve(localServerUrl);
+      });
+    };
+
+    listenOnPort(PREFERRED_LOCAL_PORT);
+  });
+}
 
 // Windows 500-1200 photo performance flags: 6GB JS heap + GPU rasterization + never throttle in background
 app.commandLine.appendSwitch('js-flags', '--max-old-space-size=6144');
@@ -82,7 +158,9 @@ function isAuthPopupUrl(rawUrl) {
       u.hostname === 'accounts.google.com' ||
       u.hostname.endsWith('.firebaseapp.com') ||
       u.hostname.endsWith('.google.com') ||
-      u.hostname.endsWith('.googleapis.com')
+      u.hostname.endsWith('.googleapis.com') ||
+      u.hostname === 'localhost' ||
+      u.hostname === '127.0.0.1'
     );
   } catch {
     return false;
@@ -199,6 +277,8 @@ function createWindow() {
   const devUrl = process.env.ELECTRON_DEV_URL;
   if (devUrl) {
     void mainWindow.loadURL(devUrl);
+  } else if (localServerUrl) {
+    void mainWindow.loadURL(localServerUrl);
   } else {
     void mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
   }
@@ -261,7 +341,25 @@ app.on('second-instance', () => {
   }
 });
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
+  // Clean Electron token from User-Agent so Google Sign-In popup works without browser restrictions
+  try {
+    const defaultUA = session.defaultSession.getUserAgent();
+    const cleanedUA = defaultUA.replace(/Electron\/[^\s]+\s*/i, '');
+    session.defaultSession.setUserAgent(cleanedUA);
+  } catch {
+    // ignore if unavailable
+  }
+
+  if (!process.env.ELECTRON_DEV_URL) {
+    const distDir = path.join(__dirname, '..', 'dist');
+    try {
+      await startStaticServer(distDir);
+    } catch {
+      localServerUrl = null;
+    }
+  }
+
   createWindow();
 
   app.on('activate', () => {
@@ -269,6 +367,17 @@ app.whenReady().then(() => {
       createWindow();
     }
   });
+});
+
+app.on('will-quit', () => {
+  if (localServer) {
+    try {
+      localServer.close();
+    } catch {
+      // ignore
+    }
+    localServer = null;
+  }
 });
 
 app.on('window-all-closed', () => {

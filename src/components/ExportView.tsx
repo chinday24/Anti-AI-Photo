@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
   Check,
+  ChevronDown,
   ChevronRight,
   Copy,
   ExternalLink,
@@ -12,8 +13,11 @@ import {
   RefreshCw,
   ShieldCheck,
   Trash2,
+  UserPlus,
+  X,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
+import type { SavedGoogleAccount } from '../services/googleAuth';
 import { ANTI_AI_LEVEL_CONFIG } from '../data/presets';
 import { ResizeControls } from './ResizeControls';
 import {
@@ -63,6 +67,9 @@ interface ExportViewProps {
   onDeleteAllAlbums: () => Promise<void>;
   onOrganizeLegacyAlbums: () => Promise<void>;
   onReconnectDrive: () => void;
+  savedAccounts?: SavedGoogleAccount[];
+  onSwitchAccount?: (targetEmail?: string) => void;
+  onRemoveSavedAccount?: (email: string) => void;
   onSignOut: () => void;
   onNotify: (msg: string, kind?: 'info' | 'success' | 'warn') => void;
 }
@@ -105,12 +112,16 @@ export function ExportView({
   onDeleteAllAlbums,
   onOrganizeLegacyAlbums,
   onReconnectDrive,
+  savedAccounts = [],
+  onSwitchAccount,
+  onRemoveSavedAccount,
   onSignOut,
   onNotify,
 }: ExportViewProps) {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [confirmModal, setConfirmModal] = useState<ExportConfirmModal>(null);
   const [modalBusy, setModalBusy] = useState(false);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [collapsedHistoryGroups, setCollapsedHistoryGroups] = useState<
     Record<string, boolean>
   >({});
@@ -249,7 +260,7 @@ export function ExportView({
             </p>
           </div>
 
-          <div className="flex items-center gap-3 text-xs">
+          <div className="relative flex items-center gap-3 text-xs">
             {user.photoURL ? (
               <img
                 src={user.photoURL}
@@ -270,12 +281,111 @@ export function ExportView({
             </div>
             <button
               type="button"
-              onClick={onSignOut}
-              className="ml-1 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-[#19191D] hover:bg-[#24242B] text-[#A1A1AA] hover:text-[#F4F3EF] transition-colors cursor-pointer"
+              onClick={() => setAccountMenuOpen((open) => !open)}
+              className="ml-1 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-[#19191D] hover:bg-[#24242B] text-[#D4D4D8] hover:text-[#F4F3EF] transition-colors cursor-pointer"
             >
-              <LogOut className="w-3.5 h-3.5" />
               <span>Đổi tài khoản</span>
+              <ChevronDown className="w-3.5 h-3.5" />
             </button>
+
+            {accountMenuOpen && (
+              <>
+                <div
+                  className="fixed inset-0 z-30"
+                  onClick={() => setAccountMenuOpen(false)}
+                />
+                <div className="absolute right-0 top-full mt-2 z-40 w-[290px] rounded-xl bg-[#141418] border border-white/[0.12] shadow-2xl p-2 space-y-1">
+                  <div className="px-2 py-1 text-[10px] font-medium uppercase tracking-wider text-[#71717A]">
+                    Tài khoản Google
+                  </div>
+
+                  {savedAccounts.map((acc) => {
+                    const isCurrent =
+                      acc.email.toLowerCase() ===
+                      (user.email || '').toLowerCase();
+                    return (
+                      <div
+                        key={acc.email}
+                        className={`flex items-center gap-2 px-2 py-1.5 rounded-lg transition-colors ${
+                          isCurrent
+                            ? 'bg-[#E5A93B]/10 border border-[#E5A93B]/25'
+                            : 'hover:bg-white/[0.06]'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAccountMenuOpen(false);
+                            if (!isCurrent) onSwitchAccount?.(acc.email);
+                          }}
+                          className="flex-1 flex items-center gap-2 min-w-0 text-left cursor-pointer"
+                        >
+                          {acc.photoURL ? (
+                            <img
+                              src={acc.photoURL}
+                              alt={acc.displayName}
+                              referrerPolicy="no-referrer"
+                              className="w-6 h-6 rounded-full object-cover border border-white/15 shrink-0"
+                            />
+                          ) : (
+                            <div className="w-6 h-6 rounded-full bg-[#E5A93B]/20 text-[#E5A93B] flex items-center justify-center font-semibold text-[11px] shrink-0">
+                              {(acc.displayName || acc.email)[0].toUpperCase()}
+                            </div>
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs font-medium text-[#F4F3EF] truncate">
+                              {acc.displayName}
+                            </div>
+                            <div className="text-[10px] text-[#A1A1AA] truncate">
+                              {acc.email}
+                            </div>
+                          </div>
+                          {isCurrent && (
+                            <Check className="w-3.5 h-3.5 text-[#E5A93B] shrink-0" />
+                          )}
+                        </button>
+                        {!isCurrent && onRemoveSavedAccount && (
+                          <button
+                            type="button"
+                            onClick={() => onRemoveSavedAccount(acc.email)}
+                            title="Xoá khỏi danh sách nhanh"
+                            className="p-1 rounded text-[#71717A] hover:text-red-300 hover:bg-red-500/10 cursor-pointer shrink-0"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+
+                  <div className="my-1 border-t border-white/[0.08]" />
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAccountMenuOpen(false);
+                      onSwitchAccount?.(undefined);
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs text-[#E5A93B] hover:bg-[#E5A93B]/10 transition-colors cursor-pointer"
+                  >
+                    <UserPlus className="w-3.5 h-3.5 shrink-0" />
+                    <span>Thêm / đăng nhập tài khoản khác</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAccountMenuOpen(false);
+                      onSignOut();
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs text-[#A1A1AA] hover:text-red-300 hover:bg-red-500/10 transition-colors cursor-pointer"
+                  >
+                    <LogOut className="w-3.5 h-3.5 shrink-0" />
+                    <span>Đăng xuất tài khoản hiện tại</span>
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         </div>
 

@@ -12,8 +12,17 @@ import firebaseConfig from '../../firebase-applet-config.json';
 
 export const DRIVE_SCOPES = ['https://www.googleapis.com/auth/drive.file'] as const;
 const DRIVE_GRANTED_FLAG_KEY = 'anban_drive_granted_once';
+const DRIVE_GRANTED_EMAILS_KEY = 'antiai_drive_granted_emails';
+const SAVED_ACCOUNTS_KEY = 'antiai_saved_google_accounts';
 const GIS_SCRIPT_URL = 'https://accounts.google.com/gsi/client';
 const TOKEN_REFRESH_BUFFER_MS = 2 * 60 * 1000;
+
+export interface SavedGoogleAccount {
+  email: string;
+  displayName: string;
+  photoURL: string | null;
+  lastUsedAt: number;
+}
 
 export interface AuthNotice {
   message: string;
@@ -68,10 +77,43 @@ let refreshTimerId: number | null = null;
 let gisLoadPromise: Promise<boolean> | null = null;
 let activeSilentPromise: Promise<string | null> | null = null;
 
-function setDriveGrantedFlag(granted: boolean): void {
+function normalizeEmail(email?: string | null): string {
+  return (email || '').trim().toLowerCase();
+}
+
+function readGrantedEmails(): string[] {
+  try {
+    const raw = localStorage.getItem(DRIVE_GRANTED_EMAILS_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed)
+      ? parsed.filter((e): e is string => typeof e === 'string')
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function markEmailDriveGranted(email: string | null | undefined, granted: boolean): void {
+  const norm = normalizeEmail(email);
+  if (!norm) return;
+  try {
+    const current = new Set(readGrantedEmails());
+    if (granted) {
+      current.add(norm);
+    } else {
+      current.delete(norm);
+    }
+    localStorage.setItem(DRIVE_GRANTED_EMAILS_KEY, JSON.stringify(Array.from(current)));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function setDriveGrantedFlag(granted: boolean, email?: string | null): void {
   try {
     if (granted) {
       localStorage.setItem(DRIVE_GRANTED_FLAG_KEY, '1');
+      if (email) markEmailDriveGranted(email, true);
     } else {
       localStorage.removeItem(DRIVE_GRANTED_FLAG_KEY);
     }
@@ -80,12 +122,77 @@ function setDriveGrantedFlag(granted: boolean): void {
   }
 }
 
-export function hasGrantedDriveBefore(): boolean {
+export function hasGrantedDriveBefore(email?: string | null): boolean {
   try {
-    return localStorage.getItem(DRIVE_GRANTED_FLAG_KEY) === '1';
+    if (email) {
+      const norm = normalizeEmail(email);
+      const list = readGrantedEmails();
+      if (list.length > 0) {
+        return list.includes(norm);
+      }
+      return localStorage.getItem(DRIVE_GRANTED_FLAG_KEY) === '1';
+    }
+    return (
+      localStorage.getItem(DRIVE_GRANTED_FLAG_KEY) === '1' ||
+      readGrantedEmails().length > 0
+    );
   } catch {
     return false;
   }
+}
+
+export function getSavedGoogleAccounts(): SavedGoogleAccount[] {
+  try {
+    const raw = localStorage.getItem(SAVED_ACCOUNTS_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item): item is SavedGoogleAccount =>
+          Boolean(item) &&
+          typeof item.email === 'string' &&
+          item.email.includes('@')
+      )
+      .sort((a, b) => (b.lastUsedAt || 0) - (a.lastUsedAt || 0));
+  } catch {
+    return [];
+  }
+}
+
+export function saveGoogleAccount(user: User): SavedGoogleAccount[] {
+  const email = user.email?.trim();
+  if (!email) return getSavedGoogleAccounts();
+  const norm = normalizeEmail(email);
+  const entry: SavedGoogleAccount = {
+    email,
+    displayName: user.displayName?.trim() || email.split('@')[0],
+    photoURL: user.photoURL || null,
+    lastUsedAt: Date.now(),
+  };
+  const next = [
+    entry,
+    ...getSavedGoogleAccounts().filter((a) => normalizeEmail(a.email) !== norm),
+  ].slice(0, 12);
+  try {
+    localStorage.setItem(SAVED_ACCOUNTS_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage errors
+  }
+  return next;
+}
+
+export function removeSavedGoogleAccount(email: string): SavedGoogleAccount[] {
+  const norm = normalizeEmail(email);
+  const next = getSavedGoogleAccounts().filter(
+    (a) => normalizeEmail(a.email) !== norm
+  );
+  try {
+    localStorage.setItem(SAVED_ACCOUNTS_KEY, JSON.stringify(next));
+    markEmailDriveGranted(email, false);
+  } catch {
+    // Ignore storage errors
+  }
+  return next;
 }
 
 function clearRefreshTimer(): void {
@@ -222,6 +329,7 @@ export async function ensureDriveAccessToken(
 
 function buildGoogleProvider(options: {
   forceConsent: boolean;
+  forceAccountPicker?: boolean;
   loginHint?: string;
 }): GoogleAuthProvider {
   const provider = new GoogleAuthProvider();
@@ -229,8 +337,13 @@ function buildGoogleProvider(options: {
     provider.addScope(scope);
   }
   const params: Record<string, string> = {};
-  if (options.forceConsent) {
+  if (options.forceConsent && (options.forceAccountPicker || !options.loginHint)) {
     params.prompt = 'consent select_account';
+  } else if (options.forceConsent) {
+    params.prompt = 'consent';
+    if (options.loginHint) params.login_hint = options.loginHint;
+  } else if (options.forceAccountPicker) {
+    params.prompt = 'select_account';
   } else if (options.loginHint) {
     params.login_hint = options.loginHint;
   } else {
@@ -261,17 +374,22 @@ export function initAuth(
 
 export async function googleSignIn(options?: {
   forceConsent?: boolean;
+  forceAccountPicker?: boolean;
   loginHint?: string;
 }): Promise<{
   user: User;
   accessToken: string;
 } | null> {
-  const forceConsent = options?.forceConsent ?? !hasGrantedDriveBefore();
+  const forceAccountPicker = options?.forceAccountPicker ?? !options?.loginHint;
+  const forceConsent =
+    options?.forceConsent ??
+    (options?.loginHint ? !hasGrantedDriveBefore(options.loginHint) : true);
   try {
     isSigningIn = true;
     const provider = buildGoogleProvider({
       forceConsent,
-      loginHint: options?.loginHint,
+      forceAccountPicker,
+      loginHint: forceAccountPicker ? undefined : options?.loginHint,
     });
     const result = await signInWithPopup(auth, provider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
@@ -284,7 +402,8 @@ export async function googleSignIn(options?: {
       throw missingTokenErr;
     }
     setInMemoryToken(credential.accessToken, 3500);
-    setDriveGrantedFlag(true);
+    setDriveGrantedFlag(true, result.user.email);
+    saveGoogleAccount(result.user);
     return { user: result.user, accessToken: credential.accessToken };
   } catch (err) {
     clearCachedAccessToken();
@@ -328,6 +447,13 @@ export function formatGoogleAuthError(err: unknown): AuthNotice {
           'Yêu cầu đăng nhập trước đó đã bị huỷ do mở nhiều cửa sổ cùng lúc. Vui lòng bấm đăng nhập lại một lần.',
       };
     case 'auth/unauthorized-domain':
+      if (!hostname || (typeof window !== 'undefined' && window.location.protocol === 'file:')) {
+        return {
+          code,
+          message:
+            'Phiên bản .exe này đang mở trực tiếp từ tệp cục bộ (file://) nên Google chặn đăng nhập. Hãy đóng gói lại bằng bản mới (đã tích hợp máy chủ http://localhost) rồi đăng nhập lại.',
+        };
+      }
       return {
         code,
         message: `Tên miền "${hostname}" chưa được phép đăng nhập Google trong Firebase Authentication. Hãy thêm tên miền này vào mục Authorized domains của project ${firebaseConfig.projectId}.`,
