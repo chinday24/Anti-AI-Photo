@@ -19,8 +19,9 @@ win:
       arch:
         - x64
   requestedExecutionLevel: asInvoker
-  artifactName: Anti-AI-Photo-${version}-${arch}-${target}.${ext}
+  artifactName: Anti-AI-Photo-${version}-${arch}.${ext}
 nsis:
+  artifactName: Anti-AI-Photo-${version}-${arch}-nsis.${ext}
   oneClick: false
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
